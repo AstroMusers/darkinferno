@@ -36,12 +36,38 @@ scenario conductivity only when `conductivity_w_m_k=None`. Explicit overrides
 must be finite and positive in $\mathrm{W\,m^{-1}\,K^{-1}}$. A zero override
 raises `ValueError` instead of silently selecting the default. Both APIs share
 the same conductivity selection and validation.
+Dark-matter mass must be finite and positive, and heat flow must be finite and
+nonnegative. Masked and complex inputs are rejected before source-scale
+calculation, including in zero-heating runs. Iteration counts must be positive
+integers, not booleans or fractional values. NumPy integer counts are supported
+and stored as plain integers in the returned result.
+`dark_matter_scale_radius()` requires finite, positive, unmasked real temperature,
+density, and particle mass. Its binary-scaled evaluation avoids losing a
+representable radius when intermediate products overflow or underflow. A true
+radius outside the floating-point range remains `inf` or zero at the corresponding
+upper or lower limit.
+`gaussian_enclosed_fraction()` evaluates the same normalized Gaussian power
+integral without subtracting nearly equal terms. It uses the regularized
+incomplete gamma function and a binary-scaled cubic limit when that function
+underflows, retaining representable fractions for very small enclosed radii.
+The finite-domain central response and thermal-response completeness also use
+equivalent small-ratio forms to avoid cancellation. These numerical changes
+preserve the Gaussian source and Dirichlet boundary assumptions.
 
 Sampled profiles require a one-dimensional `radius_m` array of finite values
 from zero through the thermal-domain radius, including both endpoints. We reject
-masked coordinates before array conversion and validate radii before solving.
+masked or complex coordinates before array conversion and validate radii before solving.
 Valid query order is preserved without sorting or filling coordinates. Empty
 arrays retain the existing empty sampled profile and computed solver summary.
+`sampled_phase_radius()` sorts paired radius and temperature samples for the
+outermost threshold crossing. Duplicate radii, masked values, and nonfinite or
+complex inputs are rejected.
+
+`BodyScenario` requires finite, positive physical parameters, element mass
+fractions, and atomic masses. Their sum may exceed one by at most $10^{-8}$ to
+allow rounding.
+The thermal radius cannot exceed the body's radius, and the diagnostic radius
+cannot exceed the thermal radius.
 
 Body properties and thermal assumptions are selected through named scenarios. The Earth model uses a pure-iron melting estimate at the pressure of the inner-core boundary. The lunar model imposes a 57 K gap between its initial temperature and threshold over a nominal 240 km domain. This local calculation tests boundary sensitivity and leaves radial temperature evolution and detector performance to future models.
 

@@ -54,10 +54,11 @@ class HeatFlowConstraintTests(unittest.TestCase):
     def test_radial_constraint_corrects_for_enclosed_dm_power(self):
         constraint = RADIAL_HEAT_FLOW_CONSTRAINTS["Earth core-mantle boundary"]
 
+        expected_power = constraint.outward_power_max_w / 0.7385358700508894  # [W]
         self.assertAlmostEqual(
-            constraint.total_dm_power_ceiling_w(constraint.boundary_radius_m),
-            constraint.outward_power_max_w
-            / 0.7385358700508894,
+            constraint.total_dm_power_ceiling_w(constraint.boundary_radius_m) / expected_power,
+            1.0,
+            delta=2e-15,
         )
 
     def test_radial_constraint_recovers_boundary_power_for_compact_source(self):

@@ -1,6 +1,7 @@
 import math
 import unittest
 from dataclasses import replace
+from decimal import Decimal, localcontext
 from unittest.mock import patch
 
 import numpy as np
@@ -8,6 +9,8 @@ import scipy.integrate
 
 from darkinferno.physics import (
     GEV_IN_KG,
+    BOLTZMANN_CONSTANT,
+    GRAVITATIONAL_CONSTANT,
     central_temperature_response,
     containment_transition_mass,
     dark_matter_scale_radius,
@@ -19,6 +22,7 @@ from darkinferno.physics import (
     phase_radius,
     radial_temperature_shape_ratio,
     response_transition_mass,
+    sampled_phase_radius,
     solve_steady_state,
     steady_temperature_profile,
     thermal_response_completeness,
@@ -28,6 +32,34 @@ from darkinferno.scenarios import SCENARIOS, get_scenario
 
 
 class ScenarioTests(unittest.TestCase):
+    def test_scenario_rejects_nonfinite_physical_fields(self):
+        scenario = get_scenario("earth-inner-core")
+        fields = (
+            "radius_m", "mass_kg", "thermal_radius_m", "density_kg_m3",
+            "conductivity_w_m_k", "heat_capacity_j_kg_k", "initial_temperature_k",
+            "boundary_temperature_k", "phase_temperature_k", "latent_heat_j_kg",
+            "diagnostic_radius_m",
+        )
+        for field in fields:
+            for value in (math.nan, math.inf):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, "finite"):
+                        replace(scenario, **{field: value})
+
+    def test_scenario_rejects_nonfinite_element_properties(self):
+        scenario = get_scenario("earth-inner-core")
+        for field in ("mass_fraction", "atomic_mass"):
+            for value in (math.nan, math.inf):
+                with self.subTest(field=field, value=value):
+                    element = replace(scenario.elements[0], **{field: value})
+                    with self.assertRaisesRegex(ValueError, "finite"):
+                        replace(scenario, elements=(element,) + scenario.elements[1:])
+
+    def test_valid_scenarios_retain_their_fields_when_reconstructed(self):
+        for name, scenario in SCENARIOS.items():
+            with self.subTest(scenario=name):
+                self.assertEqual(replace(scenario), scenario)
+
     def test_proxy_compositions_are_normalized(self):
         for scenario in SCENARIOS.values():
             total = sum(element.mass_fraction for element in scenario.elements)
@@ -41,6 +73,184 @@ class ScenarioTests(unittest.TestCase):
 
 
 class SteadyStateTests(unittest.TestCase):
+    def test_finite_domain_responses_match_stable_integral(self):
+        coefficient = 2.0 * math.sqrt(2.0 / math.pi)
+        for ratio in (1e-104, 1e-12, 1e-9, 1e-6, 1e-3, 0.1, 1.0, 10.0):
+            completeness, _ = scipy.integrate.quad(
+                lambda coordinate: -math.expm1(-2.0 * ratio**2 * coordinate**2),
+                0.0, 1.0, epsabs=1e-14,
+            )
+            with localcontext() as context:
+                context.prec = 100
+                response = float(
+                    Decimal.from_float(coefficient) * Decimal.from_float(ratio)
+                    * Decimal.from_float(completeness)
+                )
+            for function, expected in (
+                (thermal_response_completeness, completeness),
+                (dimensionless_central_response, response),
+            ):
+                with self.subTest(ratio=ratio, function=function.__name__):
+                    actual = function(ratio)
+                    self.assertGreaterEqual(actual, 0.0)
+                    self.assertLessEqual(abs(actual - expected), max(1e-12 * expected, 2.0 * math.ulp(expected)))
+
+    def test_finite_domain_responses_have_continuous_branch_and_limits(self):
+        ratios = np.logspace(-104.0, 100.0, 100)
+        completeness = np.array([thermal_response_completeness(ratio) for ratio in ratios])
+        response = np.array([dimensionless_central_response(ratio) for ratio in ratios])
+        self.assertTrue(np.all((completeness >= 0.0) & (completeness <= 1.0)))
+        self.assertTrue(np.all(np.diff(completeness) >= 0.0))
+        self.assertTrue(np.all(response >= 0.0))
+        self.assertEqual(thermal_response_completeness(math.inf), 1.0)
+        self.assertTrue(math.isinf(dimensionless_central_response(math.inf)))
+        expected_completeness = 1.0 - math.sqrt(math.pi) * scipy.special.erf(math.sqrt(2.0)) / (2.0 * math.sqrt(2.0))
+        expected_response = 2.0 * math.sqrt(2.0 / math.pi) * expected_completeness
+        for ratio in (math.nextafter(1.0, 0.0), 1.0, math.nextafter(1.0, math.inf)):
+            with self.subTest(ratio=ratio):
+                self.assertAlmostEqual(thermal_response_completeness(ratio), expected_completeness, delta=2e-14)
+                self.assertAlmostEqual(dimensionless_central_response(ratio), expected_response, delta=2e-14)
+
+    def test_gaussian_enclosed_fraction_matches_scaled_integral(self):
+        scale_radius = 2500.0  # [m]
+        for ratio in (1e-104, 1e-12, 1e-9, 1e-6, 1e-3, 0.1, 1.0):
+            radius = ratio * scale_radius  # [m]
+            input_ratio = radius / scale_radius
+            integral, _ = scipy.integrate.quad(
+                lambda coordinate: coordinate**2 * math.exp(-2.0 * input_ratio**2 * coordinate**2),
+                0.0, 1.0, epsabs=1e-14,
+            )
+            with localcontext() as context:
+                context.prec = 100
+                expected = float(
+                    Decimal.from_float(8.0 * math.sqrt(2.0 / math.pi))
+                    * Decimal.from_float(input_ratio)**3 * Decimal.from_float(integral)
+                )
+            with self.subTest(ratio=ratio):
+                actual = gaussian_enclosed_fraction(radius, scale_radius)
+                self.assertGreaterEqual(actual, 0.0)
+                self.assertAlmostEqual(actual / expected, 1.0, delta=2e-12)
+
+    def test_gaussian_enclosed_fraction_is_bounded_monotonic_and_normalized(self):
+        ratios = np.logspace(-105.0, 3.0, 100)
+        with np.errstate(all="raise"):
+            fractions = np.array([gaussian_enclosed_fraction(ratio, 1.0) for ratio in ratios])
+            self.assertEqual(gaussian_enclosed_fraction(0.0, 1.0), 0.0)
+            self.assertEqual(gaussian_enclosed_fraction(1e308, 1e-308), 1.0)
+            self.assertEqual(gaussian_enclosed_fraction(math.inf, 1.0), 1.0)
+            self.assertEqual(gaussian_enclosed_fraction(1.0, math.inf), 0.0)
+        self.assertTrue(np.all((fractions >= 0.0) & (fractions <= 1.0)))
+        self.assertTrue(np.all(np.diff(fractions) >= 0.0))
+
+    def test_gaussian_enclosed_fraction_preserves_float32_coordinates(self):
+        radius = np.float32(1e-20)  # [m]
+        scale_radius = np.float32(2500.0)  # [m]
+        ratio = float(radius) / float(scale_radius)
+        expected = 8.0 * math.sqrt(2.0 / math.pi) * ratio**3 / 3.0
+        actual = gaussian_enclosed_fraction(radius, scale_radius)
+        self.assertAlmostEqual(actual / expected, 1.0, delta=1e-13)
+
+    def test_scale_radius_rejects_invalid_inputs_before_math(self):
+        for position in range(3):
+            for value in (math.nan, math.inf, np.ma.array(1.0, mask=True), 1.0 + 0j):
+                parameters = [300.0, 1e4, 1e3 * GEV_IN_KG]  # [K, kg m^-3, kg]
+                parameters[position] = value
+                with self.subTest(position=position, value=value):
+                    with patch("darkinferno.physics.math.frexp", side_effect=AssertionError("Invalid inputs reached binary scaling")):
+                        with self.assertRaisesRegex(ValueError, "finite|unmasked real"):
+                            dark_matter_scale_radius(*parameters)
+
+    def test_scale_radius_matches_ordinary_scenario_formula(self):
+        for scenario in SCENARIOS.values():
+            for mass_gev in (1.0, 1e3, 1e8):  # [GeV]
+                mass = mass_gev * GEV_IN_KG  # [kg]
+                expected = math.sqrt(
+                    3.0 * BOLTZMANN_CONSTANT * scenario.boundary_temperature_k
+                    / (2.0 * math.pi * GRAVITATIONAL_CONSTANT * scenario.density_kg_m3 * mass)
+                )  # [m]
+                with self.subTest(scenario=scenario.name, mass_gev=mass_gev):
+                    actual = dark_matter_scale_radius(scenario.boundary_temperature_k, scenario.density_kg_m3, mass)
+                    self.assertAlmostEqual(actual / expected, 1.0, delta=1e-14)
+
+    def test_scale_radius_retains_representable_extreme_values(self):
+        cases = (
+            (300.0, 1e200, 1e200),
+            (300.0, 1e-200, 1e-200),
+            (1e-308, 1.0, 1.0),
+            (1e-300, 1e-100, 1e-100),
+            (1e300, 1e-150, 1e-150),
+        )  # [K, kg m^-3, kg]
+        for temperature, density, mass in cases:
+            with self.subTest(temperature=temperature, density=density, mass=mass):
+                with localcontext() as context:
+                    context.prec = 100
+                    squared = (
+                        Decimal(3) * Decimal.from_float(BOLTZMANN_CONSTANT)
+                        * Decimal.from_float(temperature)
+                        / (Decimal(2) * Decimal.from_float(math.pi)
+                           * Decimal.from_float(GRAVITATIONAL_CONSTANT)
+                           * Decimal.from_float(density) * Decimal.from_float(mass))
+                    )
+                    expected = float(squared.sqrt())  # [m]
+                with np.errstate(all="raise"):
+                    actual = dark_matter_scale_radius(temperature, density, mass)  # [m]
+                self.assertAlmostEqual(actual / expected, 1.0, delta=2e-14)
+
+    def test_scale_radius_handles_true_unrepresentable_limits(self):
+        upper = dark_matter_scale_radius(1e308, 1e-308, 1e-308)  # [m]
+        lower = dark_matter_scale_radius(np.finfo(float).smallest_subnormal, 1e308, 1e308)  # [m]
+        self.assertTrue(math.isinf(upper))
+        self.assertGreater(upper, 0.0)
+        self.assertEqual(lower, 0.0)
+
+    def test_scale_radius_preserves_real_scalar_inputs(self):
+        for container in (float, np.float64, np.asarray, np.ma.array):
+            values = [container(300.0), container(1e4), container(1e-24)]  # [K, kg m^-3, kg]
+            original = [np.ma.getdata(value).copy() for value in values]
+            expected = dark_matter_scale_radius(300.0, 1e4, 1e-24)  # [m]
+            with self.subTest(container=container.__name__):
+                self.assertEqual(dark_matter_scale_radius(*values), expected)
+                for value, previous in zip(values, original):
+                    np.testing.assert_array_equal(np.ma.getdata(value), previous)
+                    self.assertFalse(np.ma.is_masked(value))
+
+    def test_sampled_phase_radius_preserves_radius_temperature_pairs(self):
+        radii = np.array([0.0, 5.0, 10.0])  # [m]
+        temperatures = np.array([10.0, 5.0, 0.0])  # [K]
+        for order in ([0, 1, 2], [2, 1, 0], [1, 2, 0]):
+            with self.subTest(order=order):
+                selected_radii = radii[order]
+                selected_temperatures = temperatures[order]
+                result = sampled_phase_radius(selected_radii, selected_temperatures, 4.0)
+                self.assertAlmostEqual(result, 6.0)
+                np.testing.assert_array_equal(selected_radii, radii[order])
+                np.testing.assert_array_equal(selected_temperatures, temperatures[order])
+
+    def test_sampled_phase_radius_handles_crossing_limits(self):
+        self.assertEqual(sampled_phase_radius([], [], 4.0), 0.0)
+        self.assertEqual(sampled_phase_radius([10.0, 0.0], [1.0, 2.0], 4.0), 0.0)
+        self.assertEqual(sampled_phase_radius([10.0, 0.0], [5.0, 6.0], 4.0), 10.0)
+        self.assertAlmostEqual(sampled_phase_radius([10.0, 0.0, 5.0], [0.0, 10.0, 5.0], 5.0), 5.0)
+
+    def test_sampled_phase_radius_rejects_ambiguous_or_invalid_inputs(self):
+        invalid = (
+            ([0.0, 0.0], [1.0, 2.0], 1.0),
+            ([-1.0, 1.0], [1.0, 2.0], 1.0),
+            ([0.0, math.nan], [1.0, 2.0], 1.0),
+            ([0.0, 1.0], [1.0, math.inf], 1.0),
+            ([0.0, 1.0], [1.0], 1.0),
+            ([[0.0, 1.0]], [[1.0, 2.0]], 1.0),
+            ([0.0, 1.0], [1.0, 2.0], math.nan),
+            (np.ma.array([0.0, 1.0], mask=[False, True]), [1.0, 2.0], 1.0),
+            ([0.0, 1.0], np.ma.array([1.0, 2.0], mask=[True, False]), 1.0),
+            (np.array([0.0, 1.0], dtype=complex), [1.0, 2.0], 1.0),
+            ([0.0, 1.0], [1.0, 2.0], 1.0 + 0.0j),
+        )
+        for radii, temperatures, threshold in invalid:
+            with self.subTest(radii=radii, temperatures=temperatures, threshold=threshold):
+                with self.assertRaises(ValueError):
+                    sampled_phase_radius(radii, temperatures, threshold)
+
     def test_conductivity_override_rejects_invalid_values(self):
         scenario = get_scenario("moon-inner-core")
         for conductivity in (0.0, -1.0, math.nan, math.inf, -math.inf):  # [W m^-1 K^-1]
@@ -103,6 +313,43 @@ class SteadyStateTests(unittest.TestCase):
         self.assertAlmostEqual(phase_radius(temperature, 10.0, 5.0), 5.0)
         self.assertEqual(phase_radius(temperature, 10.0, 0.0), 10.0)
 
+    def test_steady_state_rejects_invalid_inputs_before_source_scale(self):
+        scenario = get_scenario("moon-inner-core")
+        mass = 1e3 * GEV_IN_KG  # [kg]
+        invalid = (
+            (mass, math.nan), (mass, math.inf), (mass, -1.0),
+            (mass, np.ma.array(1e8, mask=True)), (mass, 1e8 + 0j),
+            (0.0, 0.0), (-mass, 0.0), (math.nan, 0.0), (math.inf, 0.0),
+            (np.ma.array(mass, mask=True), 0.0), (mass + 0j, 0.0),
+        )  # [kg, W]
+        for dark_matter_mass, heat_flow in invalid:
+            for solver, extra in ((solve_steady_state, {}), (steady_temperature_profile, {"radius_m": np.array([0.0])})):
+                with self.subTest(mass=dark_matter_mass, heat_flow=heat_flow, solver=solver.__name__):
+                    with patch("darkinferno.physics.dark_matter_scale_radius", side_effect=AssertionError("Invalid inputs reached source-scale calculation")):
+                        with self.assertRaisesRegex(ValueError, "heat flow|dark-matter mass|unmasked real"):
+                            solver(scenario, dark_matter_mass, heat_flow, **extra)
+
+    def test_steady_state_rejects_invalid_iteration_counts_before_source_scale(self):
+        scenario = get_scenario("moon-inner-core")
+        for iterations in (0, -1, 1.5, True, np.bool_(True), None, math.nan, math.inf):
+            with self.subTest(iterations=iterations):
+                with patch("darkinferno.physics.dark_matter_scale_radius", side_effect=AssertionError("Invalid iterations reached source-scale calculation")):
+                    with self.assertRaisesRegex(ValueError, "iterations"):
+                        solve_steady_state(scenario, 1e3 * GEV_IN_KG, 1e8, iterations=iterations)
+
+    def test_steady_state_accepts_numpy_integer_iteration_counts(self):
+        scenario = get_scenario("moon-inner-core")
+        expected = solve_steady_state(scenario, 1e3 * GEV_IN_KG, 1e8, iterations=2)
+        actual = solve_steady_state(scenario, 1e3 * GEV_IN_KG, 1e8, iterations=np.int64(2))
+        self.assertEqual(actual, expected)
+        self.assertIsInstance(actual.iterations, int)
+        profile = steady_temperature_profile(
+            scenario, 1e3 * GEV_IN_KG, 1e8, np.array([0.0]), iterations=np.int64(2),
+        )
+        self.assertEqual(profile.result, expected)
+        self.assertIsInstance(profile.result.iterations, int)
+        np.testing.assert_array_equal(profile.temperature_k, [expected.central_temperature_k])
+
     def test_zero_heating_returns_boundary_temperature(self):
         scenario = get_scenario("moon-inner-core")
 
@@ -121,6 +368,7 @@ class SteadyStateTests(unittest.TestCase):
             [scenario.thermal_radius_m + 1.0], 0.0, np.zeros((1, 2)),
             np.ma.array([0.0, scenario.diagnostic_radius_m], mask=[True, False]),
             np.ma.masked_all(2), np.ma.masked,
+            np.array([0.0 + 0.0j]), np.array([0.0 + 100.0j]), np.array([], dtype=complex),
         )
         for heat_flow in (0.0, 1e8):  # [W]
             for radius in invalid_radii:  # [m]

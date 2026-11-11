@@ -45,14 +45,27 @@ class TimeEvolutionResult:
 def dark_matter_scale_radius(temperature_k, density_kg_m3, dark_matter_mass_kg):
     """Calculate the isothermal dark-matter scale radius."""
 
+    inputs = (temperature_k, density_kg_m3, dark_matter_mass_kg)
+    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in inputs):
+        raise ValueError("temperature, density, and dark-matter mass must be unmasked real values")
+    if not all(math.isfinite(value) for value in inputs):
+        raise ValueError("temperature, density, and dark-matter mass must be finite")
     if min(temperature_k, density_kg_m3, dark_matter_mass_kg) <= 0:
         raise ValueError("temperature, density, and dark-matter mass must be positive")
-    scale_radius_m = math.sqrt(
-        3.0
-        * BOLTZMANN_CONSTANT
-        * temperature_k
-        / (2.0 * math.pi * GRAVITATIONAL_CONSTANT * density_kg_m3 * dark_matter_mass_kg)
-    )  # [m]
+    temperature_mantissa, temperature_exponent = math.frexp(temperature_k)
+    density_mantissa, density_exponent = math.frexp(density_kg_m3)
+    mass_mantissa, mass_exponent = math.frexp(dark_matter_mass_kg)
+    squared_mantissa = (
+        3.0 * BOLTZMANN_CONSTANT / (2.0 * math.pi * GRAVITATIONAL_CONSTANT)
+        * temperature_mantissa / density_mantissa / mass_mantissa
+    )  # [m^2]
+    exponent = temperature_exponent - density_exponent - mass_exponent
+    if exponent % 2:
+        squared_mantissa *= 2.0  # [m^2]
+    try:
+        scale_radius_m = math.ldexp(math.sqrt(squared_mantissa), exponent // 2)  # [m]
+    except OverflowError:
+        scale_radius_m = math.inf  # [m]
 
     return scale_radius_m
 
@@ -62,10 +75,12 @@ def gaussian_enclosed_fraction(radius_m, scale_radius_m):
 
     if radius_m < 0 or scale_radius_m <= 0:
         raise ValueError("radius must be nonnegative and scale radius must be positive")
-    ratio = radius_m / scale_radius_m
-    fraction = special.erf(math.sqrt(2.0) * ratio) - (
-        2.0 * math.sqrt(2.0 / math.pi) * ratio * math.exp(-2.0 * ratio**2)
-    )
+    with np.errstate(over="ignore", under="ignore"):
+        ratio = np.divide(radius_m, scale_radius_m, dtype=float)
+        fraction = special.gammainc(1.5, 2.0 * ratio * ratio)
+    if fraction == 0.0 and ratio > 0.0:
+        mantissa, exponent = math.frexp(ratio)
+        fraction = math.ldexp(8.0 * math.sqrt(2.0 / math.pi) * mantissa**3 / 3.0, 3 * exponent)
 
     return fraction
 
@@ -75,6 +90,9 @@ def dimensionless_central_response(domain_to_source_ratio):
 
     if domain_to_source_ratio <= 0:
         raise ValueError("domain-to-source ratio must be positive")
+    if domain_to_source_ratio <= 1.0:
+        ratio = float(domain_to_source_ratio)
+        return 2.0 * math.sqrt(2.0 / math.pi) * ratio * thermal_response_completeness(ratio)
     response = 2.0 * math.sqrt(2.0) * domain_to_source_ratio / math.sqrt(
         math.pi
     ) - special.erf(math.sqrt(2.0) * domain_to_source_ratio)
@@ -87,6 +105,11 @@ def thermal_response_completeness(domain_to_source_ratio):
 
     if domain_to_source_ratio <= 0:
         raise ValueError("domain-to-source ratio must be positive")
+    if domain_to_source_ratio <= 1.0:
+        ratio = float(domain_to_source_ratio)
+        squared_ratio = ratio * ratio
+        return (-math.expm1(-2.0 * squared_ratio)
+                - (4.0 / 3.0) * squared_ratio * special.hyp1f1(1.5, 2.5, -2.0 * squared_ratio))
     completeness = 1.0 - (
         math.sqrt(math.pi)
         * special.erf(math.sqrt(2.0) * domain_to_source_ratio)
@@ -295,6 +318,15 @@ def solve_steady_state(
 ):
     """Solve the steady spherical conduction model."""
 
+    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in (dark_matter_mass_kg, heat_flow_w)):
+        raise ValueError("Steady-state inputs must contain unmasked real values")
+    if not math.isfinite(dark_matter_mass_kg) or dark_matter_mass_kg <= 0.0:
+        raise ValueError("dark-matter mass must be finite and positive")
+    if not math.isfinite(heat_flow_w):
+        raise ValueError("heat flow must be finite")
+    if isinstance(iterations, (bool, np.bool_)) or not isinstance(iterations, (int, np.integer)):
+        raise ValueError("iterations must be a positive integer")
+    iterations = int(iterations)
     if heat_flow_w < 0 or iterations < 1:
         raise ValueError(
             "heat flow must be nonnegative and iterations must be positive"
@@ -345,6 +377,8 @@ def steady_temperature_profile(
 
     if np.ma.is_masked(radius_m):
         raise ValueError("radius_m must not contain masked values")
+    if np.iscomplexobj(radius_m):
+        raise ValueError("radius_m must contain real values")
     radius = np.asarray(radius_m, dtype=float)  # [m]
     if radius.ndim != 1:
         raise ValueError("radius_m must be one-dimensional")
@@ -396,25 +430,42 @@ def volumetric_heating(
 def sampled_phase_radius(radius_m, temperature_k, phase_temperature_k):
     """Interpolate the phase radius from a sampled temperature profile."""
 
-    above_phase = np.flatnonzero(temperature_k >= phase_temperature_k)
+    inputs = (radius_m, temperature_k, phase_temperature_k)
+    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in inputs):
+        raise ValueError("Phase-radius inputs must be unmasked and real")
+    radius = np.asarray(radius_m)
+    temperature = np.asarray(temperature_k)
+    threshold = np.asarray(phase_temperature_k)
+    if (radius.ndim != 1 or temperature.shape != radius.shape or threshold.ndim != 0
+            or any(value.dtype.kind not in 'iuf' for value in (radius, temperature, threshold))
+            or not np.isfinite(radius).all() or not np.isfinite(temperature).all()
+            or not np.isfinite(threshold) or np.any(radius < 0)):
+        raise ValueError("Provide matching finite real profiles and a finite phase temperature")
+    order = np.argsort(radius)
+    radius = radius[order]
+    temperature = temperature[order]
+    if np.any(radius[1:] <= radius[:-1]):
+        raise ValueError("Profile radii must be unique")
+
+    above_phase = np.flatnonzero(temperature >= threshold)
     if above_phase.size == 0:
         phase_radius_m = 0.0  # [m]
 
         return phase_radius_m
     last_above = int(above_phase[-1])
-    if last_above == len(radius_m) - 1:
-        phase_radius_m = float(radius_m[-1])  # [m]
+    if last_above == len(radius) - 1:
+        phase_radius_m = float(radius[-1])  # [m]
 
         return phase_radius_m
     first_below = last_above + 1
-    temperature_span = temperature_k[last_above] - temperature_k[first_below]
+    temperature_span = temperature[last_above] - temperature[first_below]
     if temperature_span == 0:
-        phase_radius_m = float(radius_m[last_above])  # [m]
+        phase_radius_m = float(radius[last_above])  # [m]
 
         return phase_radius_m
-    fraction = (temperature_k[last_above] - phase_temperature_k) / temperature_span
+    fraction = (temperature[last_above] - threshold) / temperature_span
     phase_radius_m = float(
-        radius_m[last_above] + fraction * (radius_m[first_below] - radius_m[last_above])
+        radius[last_above] + fraction * (radius[first_below] - radius[last_above])
     )  # [m]
 
     return phase_radius_m

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,10 @@ class BodyScenario:
             "latent_heat_j_kg",
             "diagnostic_radius_m",
         ):
-            if getattr(self, field_name) <= 0:
+            value = getattr(self, field_name)
+            if not math.isfinite(value):
+                raise ValueError(f"{field_name} must be finite")
+            if value <= 0:
                 raise ValueError(f"{field_name} must be greater than zero")
         if self.thermal_radius_m > self.radius_m:
             raise ValueError("thermal_radius_m cannot exceed radius_m")
@@ -50,6 +54,11 @@ class BodyScenario:
             raise ValueError("diagnostic_radius_m cannot exceed thermal_radius_m")
         if not self.elements:
             raise ValueError("elements cannot be empty")
+        if any(
+            not math.isfinite(element.mass_fraction) or not math.isfinite(element.atomic_mass)
+            for element in self.elements
+        ):
+            raise ValueError("element mass fractions and atomic masses must be finite")
         if any(
             element.mass_fraction <= 0 or element.atomic_mass <= 0
             for element in self.elements
