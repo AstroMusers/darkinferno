@@ -19,6 +19,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import optimize
 
+from tdpy.numerics import arithmetic_midpoint
+
 from darkinferno.observations import (
     get_heat_flow_constraint,
     get_radial_heat_flow_constraint,
@@ -437,7 +439,7 @@ def main():
         ):
             constraint = get_heat_flow_constraint(scenario.body_name)
             lower_w, upper_w = constraint.total_heat_loss_range_w(scenario.radius_m)
-            center_w = 0.5 * (lower_w + upper_w)
+            center_w = arithmetic_midpoint(lower_w, upper_w)
             axis.errorbar(
                 body_index,
                 center_w,

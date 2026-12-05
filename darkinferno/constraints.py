@@ -1,7 +1,12 @@
 from dataclasses import dataclass
 import math
 
+import numpy as np
 import scipy.optimize
+
+from tdpy.astro import days_per_julian_year, seconds_per_day
+
+from tdpy.numerics import arithmetic_midpoint
 
 from darkinferno.capture import gordion_capture_rate_s
 from darkinferno.physics import (
@@ -12,7 +17,7 @@ from darkinferno.physics import (
 )
 
 
-EARTH_AGE_S = 4.54e9 * 365.25 * 24.0 * 3600.0
+EARTH_AGE_S = 4.54e9 * days_per_julian_year() * seconds_per_day()  # [s]
 EARTH_EVAPORATION_MASS_GEV = 5.0
 THERMAL_RELIC_ANNIHILATION_CM3_S = 3.0e-26
 
@@ -74,10 +79,14 @@ def annihilation_equilibrium_fraction(
 
     if capture_rate_s < 0 or not math.isfinite(capture_rate_s):
         raise ValueError("capture_rate_s must be finite and non-negative")
+    if not math.isfinite(scale_radius_m) or scale_radius_m <= 0:
+        raise ValueError("scale_radius_m must be finite and greater than zero")
+    if (not math.isfinite(annihilation_cross_section_cm3_s)
+            or annihilation_cross_section_cm3_s <= 0
+            or not math.isfinite(system_age_s) or system_age_s <= 0):
+        raise ValueError("annihilation cross section and system age must be finite and positive")
     if capture_rate_s == 0:
         return 0.0
-    if annihilation_cross_section_cm3_s <= 0 or system_age_s <= 0:
-        raise ValueError("annihilation cross section and system age must be positive")
 
     annihilation_coefficient_s = (
         annihilation_cross_section_cm3_s
@@ -258,8 +267,8 @@ def cross_section_boundary_cm2(
     high-power side of the skipped ceiling.
     """
 
-    if power_ceiling_w <= 0:
-        raise ValueError("power_ceiling_w must be positive")
+    if not math.isfinite(power_ceiling_w) or power_ceiling_w <= 0:
+        raise ValueError("power_ceiling_w must be finite and positive")
 
     def residual(log10_cross_section):
         point = particle_heating_point(
@@ -270,7 +279,16 @@ def cross_section_boundary_cm2(
             model,
             capture_rate_function,
         )
-        return math.log10(point.boundary_power_w / power_ceiling_w)
+        power = point.boundary_power_w
+        if not math.isfinite(power) or power < 0:
+            raise ValueError("boundary power must be finite and non-negative")
+        if power == 0:
+            return -math.inf
+        with np.errstate(over="ignore", under="ignore"):
+            ratio = power / power_ceiling_w
+        if ratio == 0 or not math.isfinite(ratio):
+            return math.log10(power) - math.log10(power_ceiling_w)
+        return math.log10(ratio)
 
     lower, upper = log10_cross_section_bounds
     previous_log_cross_section = lower
@@ -294,7 +312,7 @@ def cross_section_boundary_cm2(
     if abs(residual(root)) > 1e-5:
         lower_log_cross_section, upper_log_cross_section = root_bracket
         for _ in range(80):
-            midpoint = 0.5 * (lower_log_cross_section + upper_log_cross_section)
+            midpoint = arithmetic_midpoint(lower_log_cross_section, upper_log_cross_section)
             if residual(midpoint) >= 0.0:
                 upper_log_cross_section = midpoint
             else:

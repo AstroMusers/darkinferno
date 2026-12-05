@@ -8,12 +8,8 @@ import argparse
 import json
 from pathlib import Path
 
-try:
-    from tdpy import narrate, write_text
-    from tdpy.verbosity import print
-except ImportError:
-    narrate = None
-    write_text = None
+from tdpy import narrate, write_text
+from tdpy.verbosity import print
 
 from argument_types import add_shared_arguments, finite_float, fraction, positive_float
 from capture import gordion_capture_rate_s

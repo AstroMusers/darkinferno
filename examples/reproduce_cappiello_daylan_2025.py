@@ -2,8 +2,6 @@
 """Generate the current DarkInferno thermal and capture result suite using Gordion."""
 
 import argparse
-from datetime import datetime, timezone
-import hashlib
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -13,6 +11,8 @@ import sys
 import tempfile
 
 from tdpy.cli import add_plot_arguments
+from tdpy.paths import utc_microsecond_timestamp
+from tdpy.serialization import file_sha256
 from tdpy.verbosity import print
 
 
@@ -39,8 +39,7 @@ def source_hashes():
                               ("examples", REPOSITORY_ROOT / "examples")):
         for path in sorted(directory.rglob("*.py")):
             name = f"{label}/{path.relative_to(directory)}"
-            print(f"Reading from {name}...")
-            sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            sources[name] = file_sha256(path, display_path=name)
     return sources
 
 
@@ -53,19 +52,25 @@ def parse_arguments(argv=None):
         help="directory for all generated figures and tables",
     )
     add_plot_arguments(parser)
-    parser.add_argument("--typeplotback", choices=("white", "dark"), default="white")
+    parser.add_argument("--typevisuback", "--typeplotback", dest="typeplotback",
+                        choices=("white", "dark"), default="white")
     parser.add_argument("--typeverb", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--time-tag", help="output timestamp YYYYMMDD_HHMMSS with optional microseconds")
     return parser.parse_args(argv)
 
 
-def run_results(output_dir, typefileplot="png", typeverb=1, typeplotback="white", *, time_tag=None):
+def run_results(output_dir, typefileplot="png", typeverb=1, typeplotback=None, *, time_tag=None, typevisuback=None):
     """Run every DarkInferno result-producing example with shared output settings."""
 
+    if typevisuback is not None and typeplotback is not None and typevisuback != typeplotback:
+        raise ValueError('typevisuback and typeplotback must agree')
+    typeplotback = typevisuback if typevisuback is not None else typeplotback
+    if typeplotback is None:
+        typeplotback = 'white'
     if typefileplot not in {"png", "pdf"} or typeplotback not in {"white", "dark"} or typeverb not in {0, 1, 2}:
         raise ValueError("Invalid figure format, theme or verbosity")
     if time_tag is None:
-        time_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        time_tag = utc_microsecond_timestamp()
     if not isinstance(time_tag, str) or not re.fullmatch(r"\d{8}_\d{6}(?:_\d{6})?", time_tag):
         raise ValueError("time_tag must be YYYYMMDD_HHMMSS with optional microseconds")
     output_dir = Path(output_dir)
@@ -78,14 +83,14 @@ def run_results(output_dir, typefileplot="png", typeverb=1, typeplotback="white"
         staging = Path(temporary)
         for script_name in RESULT_SCRIPTS:
             script_path = REPOSITORY_ROOT / "examples" / script_name
-            before = {path: hashlib.sha256(path.read_bytes()).hexdigest()
+            before = {path: file_sha256(path)
                       for path in staging.iterdir() if path.is_file()}
             command = [sys.executable, str(script_path), "--output-dir", str(staging),
                        "--typefileplot", typefileplot, "--typeplotback", typeplotback,
                        "--typeverb", str(typeverb)]
             print(f"Running {script_name}...")
             subprocess.run(command, check=True, cwd=REPOSITORY_ROOT)
-            after = {path: hashlib.sha256(path.read_bytes()).hexdigest()
+            after = {path: file_sha256(path)
                      for path in staging.iterdir() if path.is_file()}
             if any(after.get(path) != digest for path, digest in before.items()):
                 raise RuntimeError(f"{script_name} changed earlier staged results; public outputs were left unchanged")
@@ -102,7 +107,7 @@ def run_results(output_dir, typefileplot="png", typeverb=1, typeplotback="white"
                     "typeplotback": typeplotback, "scripts": list(RESULT_SCRIPTS),
                     "source_sha256": sources, "python_version": sys.version,
                     "dependency_versions": {name: version(name) for name in ("numpy", "scipy", "astropy")},
-                    "outputs": {destination.name: hashlib.sha256(source.read_bytes()).hexdigest()
+                    "outputs": {destination.name: file_sha256(source)
                                 for source, destination in products.items()}}
         for source, destination in products.items():
             print(f"Writing to {destination}...")

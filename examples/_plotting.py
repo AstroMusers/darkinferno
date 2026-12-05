@@ -47,7 +47,8 @@ def parse_plot_args(description):
         default=1,
         help="narration level: 0 critical, 1 nominal, 2 verbose (default: %(default)s)",
     )
-    parser.add_argument("--typeplotback", choices=("white", "dark"), default="white")
+    parser.add_argument("--typevisuback", "--typeplotback", dest="typeplotback",
+                        choices=("white", "dark"), default="white")
     arguments = parser.parse_args()
 
     return arguments
@@ -119,7 +120,7 @@ def figure_path(output_directory, stem, typefileplot="png"):
     if typefileplot not in {"png", "pdf"}:
         raise ValueError("typefileplot must be 'png' or 'pdf'")
     if plot_background_colors()[0] == 'black':
-        stem += '_dark'
+        stem += '_darktheme'
     output_path = Path(output_directory) / f"{stem}.{typefileplot}"
 
     return output_path

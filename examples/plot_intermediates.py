@@ -19,6 +19,7 @@ from darkinferno.physics import (
     SECONDS_PER_YEAR,
     dark_matter_scale_radius,
     gaussian_enclosed_fraction,
+    latent_heat_capacity,
     solve_steady_state,
     volumetric_heating,
 )
@@ -216,13 +217,9 @@ def plot_intermediates(
             scenario.phase_temperature_k + 1000.0,
             500,
         )  # [K]
-        latent_capacity = (
-            scenario.latent_heat_j_kg
-            / (np.sqrt(2.0 * np.pi) * latent_width)
-            * np.exp(
-                -((temperature - scenario.phase_temperature_k) ** 2)
-                / (2.0 * latent_width**2)
-            )
+        latent_capacity = latent_heat_capacity(
+            temperature, scenario.latent_heat_j_kg, scenario.phase_temperature_k, latent_width,
+            use_numpy_sqrt=True,
         )  # [J kg^-1 K^-1]
         total_capacity = (
             scenario.heat_capacity_j_kg_k + latent_capacity
@@ -363,11 +360,9 @@ def plot_intermediates(
     if not exists[7]:
         initial_capacity = scenario.density_kg_m3 * (
             scenario.heat_capacity_j_kg_k
-            + scenario.latent_heat_j_kg
-            / (np.sqrt(2.0 * np.pi) * latent_width)
-            * np.exp(
-                -((scenario.initial_temperature_k - scenario.phase_temperature_k) ** 2)
-                / (2.0 * latent_width**2)
+            + latent_heat_capacity(
+                scenario.initial_temperature_k, scenario.latent_heat_j_kg, scenario.phase_temperature_k,
+                latent_width, use_numpy_sqrt=True,
             )
         )  # [J m^-3 K^-1]
         figure, axis = single_plot()

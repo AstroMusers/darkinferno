@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import scipy.integrate
 
 from darkinferno.physics import (
@@ -29,6 +30,217 @@ from darkinferno.physics import (
     volumetric_heating,
 )
 from darkinferno.scenarios import SCENARIOS, get_scenario
+
+
+@pytest.mark.parametrize('workflow', ['scale', 'steady', 'phase'])
+def test_thermal_input_validation_reuses_shared_predicate(workflow, monkeypatch):
+    from unittest.mock import Mock
+    import darkinferno.physics as physics
+    from tdpy.numerics import has_masked_or_complex_values
+
+    if workflow == 'scale':
+        values = [5500., 13000., 1.78e-24]  # [K, kg m^-3, kg]
+        invoke = lambda arguments: physics.dark_matter_scale_radius(*arguments)
+    elif workflow == 'steady':
+        values = [1.78e-24, 1e8]  # [kg, W]
+        scenario = get_scenario('mars-core-reference')
+        invoke = lambda arguments: physics.solve_steady_state(scenario, *arguments, iterations=2)
+    else:
+        values = [np.array([0., 5., 10.]), np.array([6., 5., 0.]), 5.]  # [m, K, K]
+        invoke = lambda arguments: physics.sampled_phase_radius(*arguments)
+    monkeypatch.setattr(physics, 'has_masked_or_complex_values',
+                        lambda value: np.ma.is_masked(value) or np.iscomplexobj(value))
+    expected = invoke(values)
+    shared = Mock(wraps=has_masked_or_complex_values)
+    monkeypatch.setattr(physics, 'has_masked_or_complex_values', shared)
+    assert invoke(values) == expected
+    assert all(call.args[0] is value for call, value in zip(shared.call_args_list, values))
+    for position in range(len(values)):
+        for invalid_kind in ('masked', 'complex'):
+            invalid = list(values)
+            invalid[position] = (np.ma.array(values[position], mask=True) if invalid_kind == 'masked'
+                                 else np.asarray(values[position]).astype(complex))
+            shared.reset_mock()
+            with pytest.raises(ValueError, match='unmasked'):
+                invoke(invalid)
+            assert len(shared.call_args_list) == position + 1
+            assert all(call.args[0] is value for call, value in zip(shared.call_args_list, invalid))
+
+
+def test_scenarios_reuse_gordion_radii_in_fresh_import():
+    import subprocess
+    import sys
+
+    code = '''
+from unittest.mock import patch
+import gordion.bodies as bodies
+with patch.object(bodies, "solar_system_bodies", wraps=bodies.solar_system_bodies) as shared:
+    from darkinferno.scenarios import get_scenario
+    scenario = get_scenario("mars-core-reference")
+    shared.assert_called_once_with()
+    assert scenario.radius_m == 3.3895e6 and type(scenario.radius_m) is float
+    assert scenario.mass_kg == 6.4171e23 and type(scenario.mass_kg) is float
+    assert scenario.thermal_radius_m == 1.83e6
+    assert scenario.conductivity_w_m_k == 40.0
+    moon = get_scenario("moon-inner-core")
+    assert moon.radius_m == 1.7374e6 and type(moon.radius_m) is float
+    assert moon.mass_kg == 7.346e22 and moon.mass_kg != bodies.MOON_MASS_KG
+    assert moon.thermal_radius_m == 240_000.0
+    assert moon.conductivity_w_m_k == 40.0
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_reference_scenarios_share_latent_heat_without_restricting_overrides():
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+    from darkinferno import scenarios
+
+    source = Path(scenarios.__file__)
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text(), filename=str(source))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == 'reference_latent_heat_j_kg']
+    assert len(calls) == 3
+    shared = Mock(wraps=scenarios.reference_latent_heat_j_kg)
+    for call in calls:
+        expression = ast.Expression(body=call)
+        assert eval(compile(expression, str(source), 'eval'), {'reference_latent_heat_j_kg': shared}) == 247_000.0
+    assert shared.call_count == 3
+    assert type(scenarios.reference_latent_heat_j_kg()) is float
+    for name in ('earth-inner-core', 'moon-inner-core', 'mars-core-reference'):
+        scenario = get_scenario(name)
+        assert scenario.latent_heat_j_kg == 247_000.0  # [J kg^-1]
+        assert type(scenario.latent_heat_j_kg) is float
+        assert replace(scenario, latent_heat_j_kg=300_000.0).latent_heat_j_kg == 300_000.0  # [J kg^-1]
+        assert scenario.latent_heat_j_kg == 247_000.0  # [J kg^-1]
+
+
+def test_latent_heat_capacity_preserves_original_normalizations():
+    from darkinferno.physics import latent_heat_capacity
+    from astropy import units as units
+
+    for dtype in (np.float32, np.float64):
+        for kind in ('array', 'scalar', 'masked', 'quantity'):
+            for use_numpy_sqrt in (False, True):
+                temperature = np.array([2000., 2050., 2100., np.nan], dtype=dtype)  # [K]
+                phase_temperature, width, latent_heat = dtype(2050.), dtype(50.), dtype(247000.)
+                if kind == 'scalar':
+                    temperature = temperature[1]
+                elif kind == 'masked':
+                    temperature = np.ma.array(temperature, mask=[False, True, False, False])
+                elif kind == 'quantity':
+                    temperature, phase_temperature, width = (temperature * units.K, phase_temperature * units.K,
+                                                              width * units.K)
+                    latent_heat *= units.J / units.kg
+                original = temperature.copy()
+                norm = np.sqrt(2.0 * np.pi) if use_numpy_sqrt else math.sqrt(2.0 * math.pi)
+                expected = latent_heat / (norm * width) * np.exp(
+                    -((temperature - phase_temperature)**2) / (2.0 * width**2))
+                actual = latent_heat_capacity(temperature, latent_heat, phase_temperature, width,
+                                              use_numpy_sqrt=use_numpy_sqrt)
+                np.testing.assert_array_equal(actual, expected)
+                assert type(actual) is type(expected)
+                assert np.asarray(actual).dtype == np.asarray(expected).dtype
+                np.testing.assert_array_equal(temperature, original)
+
+
+@pytest.mark.parametrize('use_numpy_sqrt', [False, True])
+def test_latent_heat_capacity_uses_matching_normalization(use_numpy_sqrt, monkeypatch):
+    from unittest.mock import Mock
+    import darkinferno.physics as physics
+    from tdpy.statistics import standard_gaussian_integral
+
+    assert physics.standard_gaussian_integral is standard_gaussian_integral
+    shared = Mock(wraps=standard_gaussian_integral)
+    monkeypatch.setattr(physics, 'standard_gaussian_integral', shared)
+    actual = physics.latent_heat_capacity(2050., 247000., 2050., 50., use_numpy_sqrt=use_numpy_sqrt)
+    normalization = np.sqrt(2.0 * np.pi) if use_numpy_sqrt else math.sqrt(2.0 * math.pi)
+    assert actual == 247000. / (normalization * 50.)
+    shared.assert_called_once_with(**({'use_numpy': True} if use_numpy_sqrt else {}))
+
+
+def test_thermal_evolution_reuses_latent_heat_capacity():
+    from unittest.mock import Mock
+    import darkinferno.physics as physics
+
+    scenario = get_scenario('moon-inner-core')
+    options = dict(scenario=scenario, dark_matter_mass_kg=1e3 * GEV_IN_KG, heat_flow_w=1e10,
+                   initial_temperature_k=scenario.initial_temperature_k,
+                   conductivity_w_m_k=scenario.conductivity_w_m_k, end_time_years=1e6,
+                   time_step_years=1e5, radial_cells=60, sample_every=1)
+    helper = physics.latent_heat_capacity
+    def original(temperature, latent_heat, phase_temperature, width):
+        return latent_heat / (math.sqrt(2.0 * math.pi) * width) * np.exp(
+            -((temperature - phase_temperature)**2) / (2.0 * width**2))
+    with patch.object(physics, 'latent_heat_capacity', original):
+        expected = physics.evolve_temperature(**options)
+    shared = Mock(wraps=helper)
+    with patch.object(physics, 'latent_heat_capacity', shared):
+        actual = physics.evolve_temperature(**options)
+    assert actual == expected
+    assert shared.call_count == 10
+    assert all(not call.kwargs for call in shared.call_args_list)
+
+
+def test_thermal_scale_radius_uses_shared_rounded_gravitational_constant():
+    import darkinferno.physics as physics
+    from tdpy.astro import rounded_gravitational_constant_si
+
+    assert physics.rounded_gravitational_constant_si is rounded_gravitational_constant_si
+    assert physics.GRAVITATIONAL_CONSTANT == rounded_gravitational_constant_si() == 6.67e-11
+    assert type(physics.GRAVITATIONAL_CONSTANT) is float
+    inputs = (5500.0, 13000.0, 1.78e-24)  # [K], [kg m^-3], [kg]
+    with patch.object(physics, 'GRAVITATIONAL_CONSTANT', 6.67e-11):
+        expected = physics.dark_matter_scale_radius(*inputs)
+    assert physics.dark_matter_scale_radius(*inputs) == expected
+
+
+def test_thermal_gravitational_constant_uses_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import tdpy.astro
+assert callable(tdpy.astro.rounded_gravitational_constant_si)
+from darkinferno.physics import GRAVITATIONAL_CONSTANT, dark_matter_scale_radius
+assert GRAVITATIONAL_CONSTANT == 6.67e-11 and type(GRAVITATIONAL_CONSTANT) is float
+assert dark_matter_scale_radius(5500., 13000., 1.78e-24) > 0
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_thermal_scale_radius_uses_shared_rounded_boltzmann_constant():
+    import darkinferno.physics as physics
+    from tdpy.astro import rounded_boltzmann_constant_j_per_k
+
+    assert physics.rounded_boltzmann_constant_j_per_k is rounded_boltzmann_constant_j_per_k
+    assert physics.BOLTZMANN_CONSTANT == rounded_boltzmann_constant_j_per_k() == 1.38e-23  # [J K^-1]
+    assert type(physics.BOLTZMANN_CONSTANT) is float
+    inputs = (5500.0, 13000.0, 1.78e-24)  # [K], [kg m^-3], [kg]
+    with patch.object(physics, 'BOLTZMANN_CONSTANT', 1.38e-23):
+        expected = physics.dark_matter_scale_radius(*inputs)
+    actual = physics.dark_matter_scale_radius(*inputs)
+    assert actual == expected
+    assert type(actual) is type(expected)
+
+
+def test_thermal_boltzmann_constant_uses_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import tdpy.astro
+assert callable(tdpy.astro.rounded_boltzmann_constant_j_per_k)
+from darkinferno.physics import BOLTZMANN_CONSTANT, dark_matter_scale_radius
+assert BOLTZMANN_CONSTANT == 1.38e-23 and type(BOLTZMANN_CONSTANT) is float
+assert dark_matter_scale_radius(5500., 13000., 1.78e-24) > 0
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 class ScenarioTests(unittest.TestCase):
@@ -519,6 +731,25 @@ class SteadyStateTests(unittest.TestCase):
             target_temperature_k,
             places=6,
         )
+
+    def test_paper_diagnostic_power_approaches_point_source_limit(self):
+        scenario = get_scenario("earth-inner-core")
+        target_temperature_k = 10_000.0
+        radius_m = 400_000.0
+        boundary_radius_m = 1_200_000.0
+        conductivity_w_m_k = 100.0
+        boundary_temperature_k = 5_500.0
+        self.assertEqual(scenario.diagnostic_radius_m, radius_m)
+        self.assertEqual(scenario.thermal_radius_m, boundary_radius_m)
+        self.assertEqual(scenario.conductivity_w_m_k, conductivity_w_m_k)
+        self.assertEqual(scenario.boundary_temperature_k, boundary_temperature_k)
+        point_source_power = (
+            4 * math.pi * conductivity_w_m_k * (target_temperature_k - boundary_temperature_k)
+            / (1 / radius_m - 1 / boundary_radius_m)
+        )
+        power_w = diagnostic_temperature_power(scenario, 1e6 * GEV_IN_KG, target_temperature_k)
+        self.assertAlmostEqual(power_w / point_source_power, 1.0, places=10)
+        self.assertAlmostEqual(power_w / 1e12, 3.4, places=1)
 
     def test_dimensionless_response_matches_dimensional_response(self):
         scale_radius_m = 150_000.0

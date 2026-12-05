@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 import math
 
+from gordion.bodies import solar_system_bodies
+
 
 @dataclass(frozen=True)
 class Element:
@@ -148,14 +150,22 @@ COMMON_MOON_WARNINGS = (
 # Lunar mean radius: https://doi.org/10.1007/s10569-017-9805-5
 # Lunar mass from Lunar Prospector gravity: https://doi.org/10.1006/icar.2000.6573
 # Lunar core structure: https://doi.org/10.1126/science.1199375
+BODY_REFERENCES = solar_system_bodies()
+
+
+def reference_latent_heat_j_kg():
+    """Return the latent heat adopted in the reference scenarios [J kg^-1]."""
+    return 247_000.0
+
+
 MOON_COMMON = {
-    "radius_m": 1.7374e6,  # [m]
+    "radius_m": BODY_REFERENCES['Moon'].radius_m,  # [m]
     "mass_kg": 7.346e22,  # [kg]
     "elements": MOON_PROXY_ELEMENTS,
     "thermal_radius_m": 240_000.0,  # [m]
     "density_kg_m3": 7800.0,  # [kg m^-3]
     "heat_capacity_j_kg_k": 800.0,  # [J kg^-1 K^-1]
-    "latent_heat_j_kg": 247_000.0,  # [J kg^-1]
+    "latent_heat_j_kg": reference_latent_heat_j_kg(),  # [J kg^-1]
     "diagnostic_radius_m": 120_000.0,  # [m]
 }
 MOON_STRUCTURE_PROVENANCE = (
@@ -185,6 +195,8 @@ def moon_scenario(
     return scenario
 
 
+MARS_REFERENCE = BODY_REFERENCES['Mars']
+
 SCENARIOS = {
     # Earth thermal model: https://arxiv.org/abs/2505.24070
     # Pure-iron melting at the inner-core boundary: https://doi.org/10.1126/science.1233514
@@ -201,7 +213,7 @@ SCENARIOS = {
         initial_temperature_k=5500.0,  # [K]
         boundary_temperature_k=5500.0,  # [K]
         phase_temperature_k=6230.0,  # [K]
-        latent_heat_j_kg=247_000.0,  # [J kg^-1]
+        latent_heat_j_kg=reference_latent_heat_j_kg(),  # [J kg^-1]
         diagnostic_radius_m=400_000.0,  # [m]
         provenance=(
             "Cappiello & Daylan (2025), arXiv:2505.24070",
@@ -226,8 +238,8 @@ SCENARIOS = {
     "mars-core-reference": BodyScenario(
         name="mars-core-reference",
         body_name="Mars",
-        radius_m=3.3895e6,  # [m]
-        mass_kg=6.4171e23,  # [kg]
+        radius_m=MARS_REFERENCE.radius_m,  # [m]
+        mass_kg=MARS_REFERENCE.mass_kg,  # [kg]
         elements=MARS_PROXY_ELEMENTS,
         thermal_radius_m=1.83e6,  # [m]
         density_kg_m3=6000.0,  # [kg m^-3]
@@ -236,7 +248,7 @@ SCENARIOS = {
         initial_temperature_k=2000.0,  # [K]
         boundary_temperature_k=2000.0,  # [K]
         phase_temperature_k=2100.0,  # [K]
-        latent_heat_j_kg=247_000.0,  # [J kg^-1]
+        latent_heat_j_kg=reference_latent_heat_j_kg(),  # [J kg^-1]
         diagnostic_radius_m=915_000.0,  # [m]
         provenance=(
             "Archinal et al. (2018), doi:10.1007/s10569-017-9805-5",

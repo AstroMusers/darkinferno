@@ -17,11 +17,17 @@ The analytic profile also yields a prospective radial-shape ratio from any three
 
 We also calculate an internal-boundary calorimetry benchmark. In steady state, heat deposited inside a spherical boundary contributes to the outward power crossing it. The modern preferred 13--15 TW inference at Earth's 3,480 km core--mantle boundary becomes lower than the 49 TW surface ceiling above the geometric crossover at 0.50 GeV. We report the particle constraint only above 5 GeV because evaporation is not modeled. The 15 TW curve fixes the conventional geophysical background and leaves thermal evolution out.
 
-The `darkinferno.constraints` module propagates this benchmark through Gordion capture, finite-age annihilation equilibrium, Gaussian source containment, and local energy deposition. Gordion implements the self-contained multiregime capture calculation and tests its rates against Asteria v1.0 reference values without importing or installing Asteria. For the reference thermal-relic annihilation cross section, complete local deposition, and masses at or above the 5 GeV evaporation cutoff, the particle-constraint example produces a model-conditioned spin-independent DM--nucleon boundary. The 15 TW CMB curve reaches cross sections 14--21% below the matched 49 TW surface result at representative masses from 10 GeV to 1 TeV. This comparison does not establish globally new parameter space across all particle searches.
+The `darkinferno.constraints` module propagates this benchmark through Gordion capture, finite-age annihilation equilibrium, Gaussian source containment, and local energy deposition. Gordion implements the self-contained multiregime capture calculation and tests its rates against Asteria v1.0 reference values without importing or installing Asteria. For the reference thermal-relic annihilation cross section, complete local deposition, and masses at or above the 5 GeV evaporation cutoff, the particle-constraint example produces a model-conditioned spin-independent DM--nucleon boundary. Across representative masses from 10 GeV to 1 TeV, the 15 TW CMB curve reaches cross sections 14--21% below the matched 49 TW surface result. Comparing this boundary with existing particle searches would determine its additional parameter-space reach.
 
-`examples/plot_particle_constraint.py` writes the boundary, drift-ceiling existence results, and capture-systematics figure together with their numerical CSV table. The systematics calculation varies halo density over 0.3--0.6 GeV cm$^{-3}$, halo speed over 230--310 km s$^{-1}$, and homogeneous bulk Fe fraction over 0.27--0.37. Gordion uses homogeneous composition and has no radial-density model. The Fe envelope represents bulk-composition scenarios and does not quantify layered-Earth uncertainty.
+The equilibrium-fraction calculation accepts zero capture, but its cloud radius,
+annihilation coefficient, and system age must remain finite and positive.
+The cross-section boundary search treats zero deposited power as below the
+ceiling and continues to higher cross sections. It rejects nonfinite or negative
+boundary power rather than treating it as a valid constraint.
 
-The same analysis quantifies an existence condition at the adopted core-drift ceiling. Across 5 GeV--1 PeV, some scattering interval remains excludable if 0.68--2.36% of annihilation energy is deposited locally. At that same drift ceiling, the annihilation coefficient required for 90% capture--annihilation equilibrium is $2.1\times10^{-35}$--$3.2\times10^{-32}$ cm$^3$ s$^{-1}$. These thresholds do not describe robustness at every point on the reference exclusion boundary.
+`examples/plot_particle_constraint.py` writes the boundary, drift-ceiling existence results, and capture-systematics figure together with their numerical CSV table. The systematics calculation varies halo density over 0.3--0.6 GeV cm$^{-3}$, halo speed over 230--310 km s$^{-1}$, and homogeneous bulk Fe fraction over 0.27--0.37. Gordion uses homogeneous composition and has no radial-density model. The Fe envelope spans bulk-composition scenarios; layered-Earth uncertainty requires radial-composition models.
+
+The same analysis quantifies an existence condition at the adopted core-drift ceiling. Across 5 GeV--1 PeV, some scattering interval remains excludable if 0.68--2.36% of annihilation energy is deposited locally. At that same drift ceiling, the annihilation coefficient required for 90% capture--annihilation equilibrium is $2.1\times10^{-35}$--$3.2\times10^{-32}$ cm$^3$ s$^{-1}$. These thresholds summarize the existence condition at the adopted drift ceiling. Pointwise robustness along the reference exclusion boundary requires a separate scan.
 
 We provide two scripts. `darkinfernoradius.py` uses Gordion to calculate how many dark-matter particles become gravitationally trapped, then estimates the region where a steady temperature profile exceeds a chosen threshold. `darkinfernotimedependent.py` follows the temperature after a specified heat source is switched on. It uses a numerically stable spherical heat-diffusion solver and includes the energy absorbed during a phase change through an effective heat capacity.
 
@@ -178,8 +184,8 @@ python examples/plot_convergence.py
 ```
 
 These figures use white backgrounds with black axes by default. Pass
-`--typeplotback dark` for black backgrounds with white axes. Dark figure names
-have a `_dark` suffix, so existing light figures are not reused or overwritten.
+`--typevisuback dark` for black backgrounds with white axes. Dark figure names
+have a `darktheme` tag, so existing light figures are not reused or overwritten.
 The full-results launcher forwards the same option to every plotting script.
 
 By default, the scripts write to `figures/`. Use `--output-dir PATH` to select another location, or `--typefileplot pdf` to write vector PDFs instead of PNGs. Every output contains one plot. Its two-digit filename prefix gives the order of that variable within the Earth, Moon, comparison, intermediate-variable, or convergence sequence. Before calculating a plot, each script checks whether that output already exists. Existing outputs are reported and skipped independently. The Earth and Moon sequences contain steady radial and illustrative time-dependent temperature plots. Their shared threshold response appears only in the comparison sequence. Mars joins the body-independent spatial-heating, finite-domain, radial-fingerprint, and observed-heat-budget figures. The comparison sequence also contrasts Earth's surface and core--mantle radial calorimeters. The scale plots mark where less than 90% of the Gaussian power lies inside the modeled region. The convergence sequence tests the radial grid, time step, and artificial melting interval.
@@ -215,6 +221,13 @@ needs the published heat-flow histories, conductivity and initial-temperature
 scan, and mass-cross-section melting-radius map. The current launcher therefore
 provides the maintained result suite rather than verified numerical agreement
 with every paper figure.
+
+For the paper's 5500 K boundary, 100 W/m/K conductivity, 1200 km inner-core
+boundary, and 10,000 K target at 400 km, the steady-state solver gives
+3.393 TW at a dark-matter mass of 1 TeV. At 1,000 TeV it gives 3.392920 TW,
+matching the independently evaluated point-source limit and the paper's
+rounded 3.4 TW high-mass value. This checks the thermal power threshold, not
+the capture-rate conversion or the full published exclusion curve.
 
 The saved Gordion run includes 32 figures and one particle-boundary table.
 Its [manifest](examples/visuals/cappiello_daylan_2025_20261025_212700_180907.json)

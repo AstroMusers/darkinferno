@@ -3,12 +3,18 @@ import math
 
 import numpy as np
 from scipy import linalg, optimize, special
+from tdpy.numerics import has_masked_or_complex_values
+from tdpy.statistics import standard_gaussian_integral
 from tdpy.verbosity import print
+
+from tdpy.astro import rounded_boltzmann_constant_j_per_k
+
+from tdpy.astro import rounded_gravitational_constant_si
 
 
 # CODATA constants: https://physics.nist.gov/cuu/Constants/
-GRAVITATIONAL_CONSTANT = 6.67e-11  # [m^3 kg^-1 s^-2]
-BOLTZMANN_CONSTANT = 1.38e-23  # [J K^-1]
+GRAVITATIONAL_CONSTANT = rounded_gravitational_constant_si()  # [m^3 kg^-1 s^-2]
+BOLTZMANN_CONSTANT = rounded_boltzmann_constant_j_per_k()  # [J K^-1]
 GEV_IN_KG = 1.78e-27  # [kg GeV^-1]
 GEV_IN_JOULE = 1.602e-10  # [J GeV^-1]
 SECONDS_PER_YEAR = 3.15e7  # [s yr^-1]
@@ -46,7 +52,7 @@ def dark_matter_scale_radius(temperature_k, density_kg_m3, dark_matter_mass_kg):
     """Calculate the isothermal dark-matter scale radius."""
 
     inputs = (temperature_k, density_kg_m3, dark_matter_mass_kg)
-    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in inputs):
+    if any(has_masked_or_complex_values(value) for value in inputs):
         raise ValueError("temperature, density, and dark-matter mass must be unmasked real values")
     if not all(math.isfinite(value) for value in inputs):
         raise ValueError("temperature, density, and dark-matter mass must be finite")
@@ -318,7 +324,7 @@ def solve_steady_state(
 ):
     """Solve the steady spherical conduction model."""
 
-    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in (dark_matter_mass_kg, heat_flow_w)):
+    if any(has_masked_or_complex_values(value) for value in (dark_matter_mass_kg, heat_flow_w)):
         raise ValueError("Steady-state inputs must contain unmasked real values")
     if not math.isfinite(dark_matter_mass_kg) or dark_matter_mass_kg <= 0.0:
         raise ValueError("dark-matter mass must be finite and positive")
@@ -431,7 +437,7 @@ def sampled_phase_radius(radius_m, temperature_k, phase_temperature_k):
     """Interpolate the phase radius from a sampled temperature profile."""
 
     inputs = (radius_m, temperature_k, phase_temperature_k)
-    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in inputs):
+    if any(has_masked_or_complex_values(value) for value in inputs):
         raise ValueError("Phase-radius inputs must be unmasked and real")
     radius = np.asarray(radius_m)
     temperature = np.asarray(temperature_k)
@@ -469,6 +475,15 @@ def sampled_phase_radius(radius_m, temperature_k, phase_temperature_k):
     )  # [m]
 
     return phase_radius_m
+
+
+def latent_heat_capacity(temperature_k, latent_heat_j_kg, phase_temperature_k, latent_width_k, *, use_numpy_sqrt=False):
+    """Return the Gaussian latent-heat contribution to specific heat capacity [J kg^-1 K^-1]."""
+    normalization = (standard_gaussian_integral(use_numpy=True) if use_numpy_sqrt
+                     else standard_gaussian_integral())
+    return latent_heat_j_kg / (normalization * latent_width_k) * np.exp(
+        -((temperature_k - phase_temperature_k) ** 2) / (2.0 * latent_width_k**2)
+    )
 
 
 def evolve_temperature(
@@ -531,16 +546,11 @@ def evolve_temperature(
                 end_time_years - previous_time_years
             ) * SECONDS_PER_YEAR  # [s]
 
-        latent_heat_capacity = (
-            scenario.latent_heat_j_kg
-            / (math.sqrt(2.0 * math.pi) * latent_width_k)
-            * np.exp(
-                -((temperature - scenario.phase_temperature_k) ** 2)
-                / (2.0 * latent_width_k**2)
-            )
+        latent_capacity = latent_heat_capacity(
+            temperature, scenario.latent_heat_j_kg, scenario.phase_temperature_k, latent_width_k
         )  # [J kg^-1 K^-1]
         volumetric_heat_capacity = scenario.density_kg_m3 * (
-            scenario.heat_capacity_j_kg_k + latent_heat_capacity
+            scenario.heat_capacity_j_kg_k + latent_capacity
         )  # [J m^-3 K^-1]
         thermal_diffusivity = (
             conductivity_w_m_k / volumetric_heat_capacity

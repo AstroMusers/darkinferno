@@ -29,7 +29,6 @@ def gordion_capture_rate_s(
         speed_m_s=halo_speed_m_s,
         dm_mass_gev=dark_matter_mass_gev,
         sigma_cm2=cross_section_cm2,
-        nucleon_mass_gev=0.94,
         scale_from_nucleon=True,
     )
     return result.rate_per_second
